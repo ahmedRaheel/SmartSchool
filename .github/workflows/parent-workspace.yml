@@ -1,0 +1,31 @@
+name: Parent workspace verification
+on:
+  pull_request:
+    paths: ['src/SmartSchool.Api/**','tools/contracts/test_parent_workspace.py','.github/workflows/parent-workspace.yml']
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: school
+          POSTGRES_PASSWORD: test-only-password
+          POSTGRES_DB: parent_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U school -d parent_test"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install 'psycopg[binary]>=3.2,<4'
+      - run: python tools/contracts/test_parent_workspace.py
+        env:
+          SMARTSCHOOL_TEST_DATABASE_URL: postgresql://school:test-only-password@localhost:5432/parent_test
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - run: dotnet build src/SmartSchool.Api/SmartSchool.Api.csproj --configuration Release
