@@ -1,0 +1,42 @@
+name: FlowMind admission outbox
+on:
+  push:
+    paths: ['integrations/flowmind/**', '.github/workflows/flowmind-admission-check.yml']
+  pull_request:
+    paths: ['integrations/flowmind/**', '.github/workflows/flowmind-admission-check.yml']
+jobs:
+  outbox:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: test-only
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      PGPASSWORD: test-only
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r integrations/flowmind/requirements.txt
+      - run: python -m py_compile integrations/flowmind/worker.py
+      - name: Validate trigger against PostgreSQL
+        run: |
+          psql -h localhost -U postgres -v ON_ERROR_STOP=1 <<'SQL'
+          CREATE SCHEMA admission;
+          CREATE TABLE admission.student_application(application_id uuid PRIMARY KEY,tenant_id uuid NOT NULL,student_id uuid);
+          SQL
+          psql -h localhost -U postgres -v ON_ERROR_STOP=1 -f integrations/flowmind/admission_outbox.sql
+          psql -h localhost -U postgres -v ON_ERROR_STOP=1 <<'SQL'
+          INSERT INTO admission.flowmind_subscriptions VALUES('00000000-0000-0000-0000-000000000001');
+          INSERT INTO admission.student_application VALUES('00000000-0000-0000-0000-000000000002','00000000-0000-0000-0000-000000000001',NULL);
+          UPDATE admission.student_application SET student_id='00000000-0000-0000-0000-000000000003';
+          UPDATE admission.student_application SET student_id=student_id;
+          INSERT INTO admission.student_application VALUES('00000000-0000-0000-0000-000000000004','00000000-0000-0000-0000-000000000005','00000000-0000-0000-0000-000000000006');
+          DO $$ BEGIN
+            IF (SELECT count(*) FROM admission.flowmind_outbox) != 1 THEN RAISE EXCEPTION 'Invalid outbox count'; END IF;
+          END $$;
+          SQL
