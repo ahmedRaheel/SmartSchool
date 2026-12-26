@@ -1,0 +1,109 @@
+# Contabo staging only; use isolated synthetic data and Coolify-managed Compose. No published host ports.
+services:
+  postgres:
+    image: pgvector/pgvector:pg18
+    environment:
+      POSTGRES_DB: smartschool_staging
+      POSTGRES_USER: smartschool
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?required}
+    volumes:
+      - smartschool-db:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U smartschool -d smartschool_staging"]
+      interval: 10s
+      timeout: 5s
+      retries: 15
+    restart: unless-stopped
+  redis:
+    image: redis:7-alpine
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?required}
+    command: ["sh", "-c", "exec redis-server --requirepass \"$REDIS_PASSWORD\" --appendonly yes"]
+    volumes:
+      - smartschool-redis:/data
+    restart: unless-stopped
+  identity-api:
+    expose: ["8080"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    build:
+      context: .
+      dockerfile: src/SmartSchool.Identity.Api/Dockerfile
+    environment:
+      ASPNETCORE_ENVIRONMENT: Staging
+      ASPNETCORE_FORWARDEDHEADERS_ENABLED: "true"
+      ConnectionStrings__SmartSchool: Host=postgres;Port=5432;Database=smartschool_staging;Username=smartschool;Password=${POSTGRES_PASSWORD:?required}
+      DuendeIdentityServer__IssuerUri: ${IDENTITY_PUBLIC_ISSUER:?required}
+      DuendeIdentityServer__PortalUrl: ${PORTAL_URL:?required}
+      DuendeIdentityServer__SigningCertificatePath: /run/identity/identity-signing.pfx
+      DuendeIdentityServer__SigningCertificatePassword: ${IDENTITY_SIGNING_CERT_PASSWORD:-}
+      SmartSchoolApiClient__ClientSecret: ${IDENTITY_CLIENT_SECRET:?required}
+      LoginApiClient__ClientId: smartschool-login-api
+      LoginApiClient__ClientSecret: ${IDENTITY_LOGIN_SECRET:?required}
+      LoginApiClient__TokenEndpoint: http://127.0.0.1:8080/connect/token
+      BootstrapSuperAdmin__Enabled: "false"
+      Cors__PortalOrigins__0: ${PORTAL_URL:?required}
+      InternalApiAuthentication__Authority: ${IDENTITY_PUBLIC_ISSUER:?required}
+      InternalApiAuthentication__RequiredScope: smartschool.identity.manage
+      InternalApiAuthentication__RequireHttpsMetadata: "true"
+      PasswordResetEmail__SmtpHost: ${SMTP_HOST:?required}
+      PasswordResetEmail__SmtpPort: ${SMTP_PORT:-587}
+      PasswordResetEmail__EnableSsl: ${SMTP_ENABLE_SSL:-true}
+      PasswordResetEmail__Username: ${SMTP_USERNAME:-}
+      PasswordResetEmail__Password: ${SMTP_PASSWORD:-}
+      PasswordResetEmail__FromEmail: ${SMTP_FROM_EMAIL:?required}
+      PasswordResetEmail__FromName: ${SMTP_FROM_NAME:-SmartSchool}
+    volumes:
+      - ${IDENTITY_SIGNING_CERT_PATH:?required}:/run/identity/identity-signing.pfx:ro
+      - identity-logs:/app/logs
+    restart: unless-stopped
+
+  smartschool-api:
+    expose: ["8080"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_started
+      identity-api:
+        condition: service_started
+    build:
+      context: .
+      dockerfile: src/SmartSchool.Api/Dockerfile
+    environment:
+      ASPNETCORE_ENVIRONMENT: Staging
+      ASPNETCORE_FORWARDEDHEADERS_ENABLED: "true"
+      ConnectionStrings__SmartSchool: Host=postgres;Port=5432;Database=smartschool_staging;Username=smartschool;Password=${POSTGRES_PASSWORD:?required}
+      ConnectionStrings__Redis: redis:6379,password=${REDIS_PASSWORD:?required}
+      PortalUrl: ${PORTAL_URL:?required}
+      Identity__Provider: IdentityServer
+      Identity__Authority: ${IDENTITY_PUBLIC_ISSUER:?required}
+      Identity__MetadataAddress: ${IDENTITY_PUBLIC_ISSUER:?required}/.well-known/openid-configuration
+      Identity__ValidIssuer: ${IDENTITY_PUBLIC_ISSUER:?required}
+      Identity__Audience: smartschool-api
+      Identity__RequireHttpsMetadata: "true"
+      IdentityService__BaseUrl: ${IDENTITY_PUBLIC_ISSUER:?required}
+      IdentityService__ClientId: smartschool-api-service
+      IdentityService__ClientSecret: ${IDENTITY_CLIENT_SECRET:?required}
+      IdentityService__Scope: smartschool.identity.manage
+      AI__Provider: Ollama
+      AI__Ollama__BaseUrl: ${OLLAMA_BASE_URL:?required}
+      AI__Ollama__ChatModel: ${OLLAMA_CHAT_MODEL:-llama3.2:1b}
+      AI__Ollama__EmbeddingModel: all-minilm
+      Caching__Provider: Redis
+      BackgroundJobs__Enabled: "true"
+      BackgroundJobs__DashboardEnabled: "false"
+      Kafka__Enabled: ${KAFKA_ENABLED:-false}
+      Kafka__BootstrapServers: ${KAFKA_BOOTSTRAP_SERVERS:-}
+    volumes:
+      - smartschool-documents:/app/App_Data/Documents
+      - api-logs:/app/logs
+    restart: unless-stopped
+
+volumes:
+  smartschool-db:
+  smartschool-redis:
+  identity-logs:
+  api-logs:
+  smartschool-documents:
